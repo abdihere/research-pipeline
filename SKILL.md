@@ -29,6 +29,15 @@ The rules of the method are the pages in `docs/`, written for any reader. This f
 | references, registration updates, "is everything up to date?" | `docs/sync.md` |
 | a new study | `docs/new-study.md` and `docs/assistant.md` |
 
+## Companion skills
+
+Two other skills do part of the work when they are installed. The pages here take precedence over both.
+
+- **Code: `ponytail`.** It keeps every change as small as the task allows. Seeds, data checks, recorded versions and the chosen statistical method are never what gets cut, and readable comes before short (`docs/code.md`).
+- **Prose: `avoid-ai-writing`.** It removes the patterns of machine-written text. Field terms, conventional passives, hedges that carry real uncertainty, numbers, citations and quotations stay (`docs/writing.md`).
+
+If one is missing, say so once and follow the page.
+
 ## Limits
 
 - Never bypass the lock of real mode, load protected outcomes early, or claim that a real-data run was made here.

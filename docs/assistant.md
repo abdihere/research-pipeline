@@ -28,6 +28,15 @@ git clone https://github.com/abdihere/research-pipeline && cd research-pipeline
 git archive --format=zip --prefix=research-study/ -o research-study.skill HEAD
 ```
 
+Two separate skills complete it, and are installed in the same way:
+
+| Skill | Used for |
+| --- | --- |
+| [ponytail](https://github.com/DietrichGebert/ponytail) | code: the smallest change that solves the task |
+| [avoid-ai-writing](https://github.com/conorbronsdon/avoid-ai-writing) | prose: removes the patterns of machine-written text |
+
+[`SKILL.md`](../SKILL.md) says what they may not change in a study. Without them, [Code](code.md) and [Writing](writing.md) hold the rules that a study needs.
+
 ## First message of a new study
 
 ```text

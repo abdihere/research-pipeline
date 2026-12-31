@@ -1,6 +1,6 @@
 # STUDY TITLE
 
-Use the `research-study` skill for all work here.
+Use the `research-study` skill for all work here. Use `ponytail` for code and `avoid-ai-writing` for prose.
 
 ## Study
 - Question: ONE SENTENCE
