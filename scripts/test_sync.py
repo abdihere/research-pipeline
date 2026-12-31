@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -44,7 +45,13 @@ NEW_ENTRY = (
     '@article{x,\n\tauthor = {M{\\"u}ller, A.},\n\ttitle = {New Work},\n'
     "\tyear = {2026},\n\tdoi = {10.1000/new},\n}"
 )
-state = {"entries": ZOTERO_ENTRIES, "phrase": PHRASE, "withdrawn": False, "write": False}
+state = {
+    "entries": ZOTERO_ENTRIES,
+    "phrase": PHRASE,
+    "withdrawn": False,
+    "write": False,
+    "slow": 0,  # how many of the next requests for entries get no answer in time
+}
 
 
 class StandIn(http.server.BaseHTTPRequestHandler):
@@ -65,6 +72,10 @@ class StandIn(http.server.BaseHTTPRequestHandler):
         if address.path.endswith("/collections"):
             return self.reply(200, [{"key": "C1", "data": {"name": "Study"}}])
         if address.path.endswith("/items/top"):
+            if state["slow"]:
+                state["slow"] -= 1
+                time.sleep(3)
+                return None
             items = [{"data": {"itemType": "book"}, "bibtex": entry} for entry in state["entries"]]
             return self.reply(200, items + [{"data": {"itemType": "note"}}])
         if address.path == "/registrations/abcde/":
@@ -142,7 +153,12 @@ class Study:
             text=True,
             input=typed,
             start_new_session=True,
-            env={**os.environ, "SYNC_ZOTERO": self.address, "SYNC_OSF": self.address},
+            env={
+                **os.environ,
+                "SYNC_ZOTERO": self.address,
+                "SYNC_OSF": self.address,
+                "SYNC_TIMEOUT": "1",
+            },
         )
         assert KEY not in result.stdout + result.stderr
         return result.stdout + result.stderr
@@ -207,6 +223,16 @@ def test_references(study):
     state["entries"] = ZOTERO_ENTRIES
 
 
+def test_slow_service(study):
+    """A slow answer is asked for again; a service that stays silent does not stop the check."""
+    state["slow"] = 1
+    expect("a slow answer", study.run(), "All in sync")
+    state["slow"] = 3
+    silent = study.run()
+    expect("a silent service", silent, "did not answer", "osf.io/abcde is public", "1 to do")
+    assert "Traceback" not in silent and state["slow"] == 0
+
+
 def test_registration(study):
     """The registration is public, not withdrawn, and shows its last update."""
     state["phrase"] = ""
@@ -247,6 +273,7 @@ def main():
         study = Study(Path(folder), f"http://127.0.0.1:{server.server_port}")
         test_key(study)
         test_references(study)
+        test_slow_service(study)
         test_registration(study)
         test_git(study)
     print("all passed")

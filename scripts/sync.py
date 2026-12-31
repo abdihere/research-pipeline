@@ -11,6 +11,7 @@ The projects are listed in sync.json, beside this file. No command commits or pu
 """
 
 import getpass
+import http.client
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -26,6 +28,8 @@ CONFIG = HERE / "sync.json"
 KEY_FILE = HERE / "zotero-key"
 ZOTERO = os.environ.get("SYNC_ZOTERO", "https://api.zotero.org")
 OSF = os.environ.get("SYNC_OSF", "https://api.osf.io/v2")
+TIMEOUT = float(os.environ.get("SYNC_TIMEOUT", "60"))  # seconds without an answer
+ATTEMPTS = 3
 LEFT_OUT = {
     "abstract",
     "annote",
@@ -52,12 +56,24 @@ def git(folder, *arguments):
 
 
 def get_json(url, key=None):
-    """Return the JSON at an address; the Zotero key travels in a header, never in the address."""
+    """Return the JSON at an address, asking again when there is no answer.
+
+    The Zotero key travels in a header, never in the address.
+    """
     headers = {"User-Agent": "research-sync", "Zotero-API-Version": "3"}
     if key:
         headers["Zotero-API-Key"] = key
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as reply:
-        return json.load(reply)
+    request = urllib.request.Request(url, headers=headers)
+    for _ in range(ATTEMPTS):
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as reply:
+                return json.load(reply)
+        except urllib.error.HTTPError:
+            raise
+        except (OSError, http.client.HTTPException):
+            continue
+    host = urllib.parse.urlparse(url).netloc
+    raise LookupError(f"{host} did not answer {ATTEMPTS} times; run the check again later")
 
 
 def report(ok, place, text, fix=None):
@@ -294,7 +310,7 @@ def check_references(name, folder, collection_name):
     existing = read_bib(path)
     try:
         entries = zotero_entries(collection_name)
-    except (LookupError, urllib.error.URLError) as problem:
+    except (LookupError, urllib.error.HTTPError) as problem:
         return [report(False, "Zotero", str(problem))]
     write = f"python3 {HERE / 'sync.py'} references {name}"
     place = f"the collection “{collection_name}”"
@@ -356,8 +372,8 @@ def check_osf(guid, expected_texts):
         updates = get_json(f"{OSF}/registrations/{guid}/schema_responses/")
     except urllib.error.HTTPError as problem:
         return [report(False, "OSF", f"osf.io/{guid} answers {problem.code}")]
-    except urllib.error.URLError as problem:
-        return [report(False, "OSF", f"not reachable: {problem.reason}")]
+    except LookupError as problem:
+        return [report(False, "OSF", str(problem))]
     state = registration["data"]["attributes"]
     if state.get("withdrawn") or state.get("pending_withdrawal"):
         return [report(False, "OSF", f"osf.io/{guid} is withdrawn or about to be")]
@@ -461,5 +477,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (LookupError, urllib.error.URLError) as problem:
+    except (LookupError, urllib.error.HTTPError) as problem:
         sys.exit(f"Stopped: {problem}")
