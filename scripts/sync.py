@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Compare each project's working copy, GitHub, Zotero, OSF and handoff file.
+
+    python3 sync.py                     check all projects; changes nothing
+    python3 sync.py check NAME          check one project
+    python3 sync.py references NAME     write the project's references.bib from Zotero
+    python3 sync.py setup               store a read-only Zotero key (asked without showing it)
+    python3 sync.py find FOLDER         list git repositories that are not in sync.json
+
+The projects are listed in sync.json, beside this file. No command commits or pushes.
+"""
+
+import getpass
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CONFIG = HERE / "sync.json"
+KEY_FILE = HERE / "zotero-key"
+ZOTERO = os.environ.get("SYNC_ZOTERO", "https://api.zotero.org")
+OSF = os.environ.get("SYNC_OSF", "https://api.osf.io/v2")
+PRIVATE_FIELDS = {"abstract", "keywords", "file", "note", "annote", "urldate", "language"}
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def git(folder, *arguments):
+    """Return (succeeded, output) of a git command run in a folder."""
+    result = subprocess.run(["git", "-C", str(folder), *arguments], capture_output=True, text=True)
+    return result.returncode == 0, (
+        result.stdout if result.returncode == 0 else result.stderr
+    ).strip()
+
+
+def get_json(url, key=None):
+    """Return the JSON at an address; the Zotero key travels in a header, never in the address."""
+    headers = {"User-Agent": "research-sync", "Zotero-API-Version": "3"}
+    if key:
+        headers["Zotero-API-Key"] = key
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as reply:
+        return json.load(reply)
+
+
+def report(ok, place, text, fix=None):
+    """Return one line of the report as a dictionary."""
+    return {"ok": ok, "place": place, "text": text, "fix": fix}
+
+
+# ---------------------------------------------------------------- server and GitHub
+
+
+def check_git(folder, tags):
+    """Compare the working copy with GitHub, and the tags with their recorded commits."""
+    if not (folder / ".git").exists():
+        return [report(False, "server", f"no git repository at {folder}")]
+    fetched, message = git(folder, "fetch", "--quiet", "origin")
+    if not fetched:
+        return [report(False, "GitHub", "not reachable: " + message.splitlines()[-1])]
+    has_main, _ = git(folder, "rev-parse", "--verify", "--quiet", "origin/main")
+    branch = "main" if has_main else "master"
+    found = []
+    changed = git(folder, "status", "--porcelain")[1].splitlines()
+    if changed:
+        names = ", ".join(line[3:] for line in changed[:3])
+        found.append(
+            report(
+                False,
+                "server",
+                f"{len(changed)} uncommitted: {names}",
+                f"cd {folder} && git status",
+            )
+        )
+    current = git(folder, "rev-parse", "--abbrev-ref", "HEAD")[1]
+    if current != branch:
+        found.append(
+            report(
+                False,
+                "server",
+                f"on branch {current}, not {branch}",
+                f"git -C {folder} switch {branch}",
+            )
+        )
+    ahead = git(folder, "rev-list", "--count", f"origin/{branch}..HEAD")[1]
+    behind = git(folder, "rev-list", "--count", f"HEAD..origin/{branch}")[1]
+    if ahead != "0":
+        found.append(
+            report(False, "GitHub", f"{ahead} commits not pushed", f"git -C {folder} push")
+        )
+    if behind != "0":
+        found.append(
+            report(
+                False,
+                "server",
+                f"{behind} commits behind GitHub",
+                f"git -C {folder} pull --ff-only",
+            )
+        )
+    found += check_tags(folder, tags)
+    if not found:
+        commit = git(folder, "log", "-1", "--format=%h, %cs")[1]
+        found.append(report(True, "GitHub", f"same as the working copy ({commit})"))
+    return found
+
+
+def check_tags(folder, tags):
+    """Report every recorded tag that points to another commit here or on GitHub."""
+    found = []
+    listed = git(folder, "ls-remote", "--tags", "origin")[1]
+    remote = {}
+    for line in listed.splitlines():
+        commit, name = line.split("\t")
+        name = name.removeprefix("refs/tags/")
+        if name.endswith("^{}") or name not in remote:
+            remote[name.removesuffix("^{}")] = commit
+    for name, expected in tags.items():
+        local = git(folder, "rev-parse", "--verify", "--quiet", name + "^{commit}")[1]
+        if not local.startswith(expected):
+            found.append(report(False, "server", f"tag {name} is not at {expected}"))
+        if not remote.get(name, "").startswith(expected):
+            found.append(report(False, "GitHub", f"tag {name} is not at {expected}"))
+    return found
+
+
+# ---------------------------------------------------------------- Zotero and references.bib
+
+
+def plain(text):
+    """Return a title or DOI in a form that can be compared."""
+    text = re.sub(r"<[^>]+>|^https?://(dx\.)?doi\.org/", "", text.strip().lower())
+    return re.sub(r"[^a-z0-9./]", "", text)
+
+
+def split_entry(entry):
+    """Return (type, key, fields) of one BibTeX entry; fields maps a name to its raw value."""
+    kind, key, body = re.match(r"\s*@(\w+)\s*\{\s*([^,\s]*)\s*,(.*)\}\s*$", entry, re.S).groups()
+    parts, depth, start = [], 0, 0
+    for position, letter in enumerate(body):
+        if letter in "{}" and body[position - 1] != "\\":
+            depth += 1 if letter == "{" else -1
+        if letter == "," and depth == 0:
+            parts.append(body[start:position])
+            start = position + 1
+    parts.append(body[start:])
+    fields = dict(part.split("=", 1) for part in parts if "=" in part)
+    return (
+        kind.lower(),
+        key,
+        {name.strip().lower(): value.strip() for name, value in fields.items()},
+    )
+
+
+def read_bib(path):
+    """Return the entries of a .bib file as a list of (type, key, fields)."""
+    if not path.exists():
+        return []
+    text = "\n".join(line for line in path.read_text().splitlines() if not line.startswith("%"))
+    return [split_entry(entry) for entry in re.split(r"\n(?=@)", "\n" + text) if entry.strip()]
+
+
+def identity(fields):
+    """Return the DOI of an entry, or its title when it has none."""
+    return plain(fields.get("doi", "").strip('{}"')) or plain(fields.get("title", ""))
+
+
+def zotero_entries(collection_name):
+    """Return the entries of a Zotero collection, without abstracts, notes and file paths."""
+    if not KEY_FILE.exists():
+        raise LookupError("no Zotero key yet; run: python3 " + str(HERE / "sync.py") + " setup")
+    user, key = KEY_FILE.read_text().split()
+    library = f"{ZOTERO}/users/{user}"
+    matches = [
+        item["key"]
+        for item in get_all(f"{library}/collections?", key)
+        if item["data"]["name"] == collection_name
+    ]
+    if len(matches) != 1:
+        raise LookupError(
+            f"{len(matches)} Zotero collections are named “{collection_name}”; one is needed"
+        )
+    items = get_all(f"{library}/collections/{matches[0]}/items/top?include=data,bibtex&", key)
+    entries = []
+    for item in items:
+        if item["data"]["itemType"] in ("note", "attachment") or not item.get("bibtex", "").strip():
+            continue
+        kind, name, fields = split_entry(item["bibtex"])
+        entries.append((kind, name, {k: v for k, v in fields.items() if k not in PRIVATE_FIELDS}))
+    return entries
+
+
+def get_all(address, key):
+    """Return all results of a Zotero request, which sends at most 100 at a time."""
+    results = []
+    while True:
+        page = get_json(f"{address}limit=100&start={len(results)}", key)
+        results += page
+        if len(page) < 100:
+            return results
+
+
+def new_key(fields, used):
+    """Return a key such as keles2021 that is not used yet."""
+    author = re.sub(r"[{}\\\"'~^`]", "", fields.get("author", "anon"))
+    surname = author.split(" and ")[0].split(",")[0].split(" ")[-1]
+    year = re.search(r"\d{4}", fields.get("year", "") + fields.get("date", ""))
+    base = re.sub(r"\W", "", surname.lower()) + (year.group() if year else "")
+    options = [base] + [base + letter for letter in "abcdefghijklmnopqrstuvwxyz"]
+    return next(option for option in options if option not in used)
+
+
+def bib_text(collection_name, entries, existing):
+    """Return the text of references.bib; an entry keeps the key that it already has."""
+    keys = {identity(fields): key for _, key, fields in existing}
+    used = set(keys.values())
+    blocks = []
+    for kind, _, fields in entries:
+        key = keys.get(identity(fields)) or new_key(fields, used)
+        used.add(key)
+        lines = ",\n".join(f"  {name} = {value}" for name, value in fields.items())
+        blocks.append((key.lower(), f"@{kind}{{{key},\n{lines}\n}}\n"))
+    head = f"% Written from the Zotero collection “{collection_name}”. Change references there.\n\n"
+    return head + "\n".join(block for _, block in sorted(blocks))
+
+
+def check_references(name, folder, collection_name):
+    """Compare references.bib with the Zotero collection."""
+    path = folder / "references.bib"
+    existing = read_bib(path)
+    try:
+        entries = zotero_entries(collection_name)
+    except (LookupError, urllib.error.URLError) as problem:
+        return [report(False, "Zotero", str(problem))]
+    write = f"python3 {HERE / 'sync.py'} references {name}"
+    in_zotero = {identity(fields): fields.get("title", "") for _, _, fields in entries}
+    in_file = {identity(fields): key for _, key, fields in existing}
+    found = []
+    only_file = [in_file[i] for i in in_file if i not in in_zotero]
+    only_zotero = [in_zotero[i].strip("{}")[:50] for i in in_zotero if i not in in_file]
+    if len(in_zotero) < len(entries):
+        found.append(
+            report(
+                False,
+                "Zotero",
+                f"{len(entries) - len(in_zotero)} duplicates",
+                f"merge them in the collection “{collection_name}”",
+            )
+        )
+    if only_file:
+        found.append(
+            report(
+                False,
+                "Zotero",
+                f"{len(only_file)} missing: " + ", ".join(only_file),
+                f"add them to the collection “{collection_name}”",
+            )
+        )
+    if only_zotero:
+        found.append(
+            report(
+                False,
+                "GitHub",
+                f"references.bib lacks {len(only_zotero)}: " + "; ".join(only_zotero),
+                write,
+            )
+        )
+    if not found and path.read_text() != bib_text(collection_name, entries, existing):
+        found.append(
+            report(False, "GitHub", "references.bib differs from Zotero in some details", write)
+        )
+    return found or [report(True, "Zotero", f"{len(entries)} references, same as references.bib")]
+
+
+def write_references(name, folder, collection_name):
+    """Write references.bib from Zotero, unless that would lose an entry."""
+    path = folder / "references.bib"
+    existing = read_bib(path)
+    entries = zotero_entries(collection_name)
+    kept = {identity(fields) for _, _, fields in entries}
+    lost = [key for _, key, fields in existing if identity(fields) not in kept]
+    if lost:
+        sys.exit(
+            f"Not written. These entries are not in Zotero: {', '.join(lost)}.\n"
+            f"Add them to the collection “{collection_name}”, or delete them from {path}."
+        )
+    if len(kept) < len(entries):
+        sys.exit(
+            f"Not written. The collection “{collection_name}” has duplicates; merge them first."
+        )
+    path.write_text(bib_text(collection_name, entries, existing))
+    print(f"{len(entries)} references written to {path}. Next:")
+    print(f"cd {folder} && git diff --stat && git add references.bib")
+    print('git commit -m "References: update from Zotero" && git push')
+
+
+# ---------------------------------------------------------------- OSF and the handoff
+
+
+def check_osf(guid, expected_texts):
+    """Check that the registration is public, not withdrawn, and shows the expected text."""
+    if not guid:
+        return [report(True, "OSF", "not registered yet")]
+    try:
+        registration = get_json(f"{OSF}/registrations/{guid}/")
+        updates = get_json(f"{OSF}/registrations/{guid}/schema_responses/")
+    except urllib.error.HTTPError as problem:
+        return [report(False, "OSF", f"osf.io/{guid} answers {problem.code}")]
+    except urllib.error.URLError as problem:
+        return [report(False, "OSF", f"not reachable: {problem.reason}")]
+    state = registration["data"]["attributes"]
+    if state.get("withdrawn") or state.get("pending_withdrawal"):
+        return [report(False, "OSF", f"osf.io/{guid} is withdrawn or about to be")]
+    shown = json.dumps([registration, updates], ensure_ascii=False)
+    missing = [text for text in expected_texts if text not in shown]
+    if missing:
+        return [report(False, "OSF", "the last update is not public yet: " + "; ".join(missing))]
+    return [report(True, "OSF", f"osf.io/{guid} is public and shows the last update")]
+
+
+def check_handoff(folder, path):
+    """Compare the commit named in the handoff with GitHub."""
+    if not path.exists():
+        return [report(False, "handoff", f"missing at {path}")]
+    named = re.search(r"State of GitHub `main`: ([0-9a-f]{7,40})", path.read_text())
+    if not named:
+        return [report(False, "handoff", "it has no line “State of GitHub `main`: COMMIT”")]
+    known, newer = git(folder, "rev-list", "--count", f"{named.group(1)}..origin/main")
+    if known and newer == "0":
+        return [report(True, "handoff", f"describes the latest commit ({named.group(1)})")]
+    text = f"{newer} commits newer than the handoff" if known else "it names an unknown commit"
+    return [report(False, "handoff", text, f"update {path}")]
+
+
+# ---------------------------------------------------------------- commands
+
+
+def check(name, project):
+    """Print the state of one project and return the number of things to do."""
+    folder = Path(project["folder"]).expanduser()
+    print(f"\n== {project.get('title', name)}")
+    found = check_git(folder, project.get("tags", {}))
+    if "zotero" in project and folder.exists():
+        found += check_references(name, folder, project["zotero"])
+    if "osf" in project:
+        found += check_osf(project["osf"], project.get("osf_text", []))
+    if "handoff" in project and folder.exists():
+        found += check_handoff(folder, Path(project["handoff"]).expanduser())
+    for line in found:
+        print(f"  {'ok  ' if line['ok'] else 'TODO'}  {line['place']:<7} {line['text']}")
+        if line["fix"]:
+            print(f"                -> {line['fix']}")
+    return sum(not line["ok"] for line in found)
+
+
+def setup():
+    """Ask for a Zotero key, refuse one that can write, and store it for this user only."""
+    key = getpass.getpass("Zotero key (not shown while you paste): ").strip()
+    try:
+        owner = get_json(f"{ZOTERO}/keys/current", key)
+    except urllib.error.HTTPError as problem:
+        sys.exit(f"Zotero refused the key ({problem.code}).")
+    if owner.get("access", {}).get("user", {}).get("write"):
+        sys.exit("This key can change your library. Create one with read access only.")
+    with open(os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        file.write(f"{owner['userID']}\n{key}\n")
+    KEY_FILE.chmod(0o600)
+    names = [
+        item["data"]["name"]
+        for item in get_all(f"{ZOTERO}/users/{owner['userID']}/collections?", key)
+    ]
+    user = owner.get("username", owner["userID"])
+    print(f"Stored for {user}. Collections: {', '.join(names) or 'none'}")
+
+
+def find(start, projects):
+    """List git repositories below a folder that are not in sync.json."""
+    known = {Path(project["folder"]).expanduser().resolve() for project in projects.values()}
+    for parent, folders, _ in os.walk(Path(start).expanduser()):
+        depth = len(Path(parent).relative_to(Path(start).expanduser()).parts)
+        if ".git" in folders and Path(parent).resolve() not in known:
+            has_address, address = git(parent, "remote", "get-url", "origin")
+            address = re.sub("//[^/@]*@", "//", address) if has_address else "no GitHub address"
+            changed = len(git(parent, "status", "--porcelain")[1].splitlines())
+            print(f"{parent}  |  {address}  |  {changed} uncommitted")
+        folders[:] = [
+            f
+            for f in folders
+            if depth < 3 and not f.startswith(".") and f not in ("snap", "node_modules")
+        ]
+
+
+def main():
+    """Read the command and run it."""
+    command, *rest = sys.argv[1:] or ["check"]
+    projects = json.loads(CONFIG.read_text())["projects"]
+    if command == "setup":
+        setup()
+    elif command == "find" and rest:
+        find(rest[0], projects)
+    elif command == "references" and rest and "zotero" in projects.get(rest[0], {}):
+        project = projects[rest[0]]
+        write_references(rest[0], Path(project["folder"]).expanduser(), project["zotero"])
+    elif command == "check" and all(name in projects for name in rest):
+        open_points = sum(check(name, projects[name]) for name in rest or projects)
+        print(f"\n{open_points} to do" if open_points else "\nAll in sync")
+    else:
+        sys.exit(__doc__ + f"\nProjects: {', '.join(projects)}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (LookupError, urllib.error.URLError) as problem:
+        sys.exit(f"Stopped: {problem}")

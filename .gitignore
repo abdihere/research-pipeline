@@ -1,0 +1,4 @@
+__pycache__/
+zotero-key
+.ruff_cache/
+*.skill

@@ -1,0 +1,17 @@
+{
+  "projects": {
+    "example": {
+      "title": "Example study",
+      "folder": "~/Papers/example-study",
+      "tags": {"prereg-freeze": "0123abc"},
+      "zotero": "Example study",
+      "osf": "abcde",
+      "osf_text": ["a phrase that only the last update contains"],
+      "handoff": "~/Papers/Tools/HANDOFF-example.md"
+    },
+    "tool": {
+      "title": "Example software",
+      "folder": "~/Papers/example-software"
+    }
+  }
+}
