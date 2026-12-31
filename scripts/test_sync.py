@@ -28,6 +28,8 @@ REFERENCES = """% first version, written by hand
 }
 
 @book{king2009, author = {King, Davis}, title = {Machine Learning}, year = {2009}}
+
+@misc{abdi2026, author = {Abdi, A.}, title = {Plan}, howpublished = {OSF Registries}, year = {2026}}
 """
 ZOTERO_ENTRIES = [
     "@article{keles_cautionary_2021,\n\tauthor = {Keles, Umit and Lin, Chujun},\n"
@@ -35,6 +37,8 @@ ZOTERO_ENTRIES = [
     "\tabstract = {One, {two}, three},\n\tfile = {/home/someone/a.pdf},\n}",
     "@book{king_machine_2009,\n\tauthor = {King, Davis},\n\ttitle = {Machine Learning},\n"
     "\tyear = {2009},\n}",
+    "@misc{abdi_plan_2026,\n\tauthor = {Abdi, A.},\n\ttitle = {Plan},\n\tyear = {2026},\n"
+    "\tnote = {PMID: 1\nPublished: OSF Registries},\n}",
 ]
 NEW_ENTRY = (
     '@article{x,\n\tauthor = {M{\\"u}ller, A.},\n\ttitle = {New Work},\n'
@@ -167,13 +171,14 @@ def test_references(study):
     """references.bib is written from Zotero, keeps its keys and never loses an entry."""
     expect("details differ at first", study.run(), "differs from Zotero in some details")
     study.bib.rename(study.folder / "kept.bib")
-    expect("no file yet", study.run(), "no references.bib yet; Zotero has 2 works")
+    expect("no file yet", study.run(), "no references.bib yet; Zotero has 3 works")
     (study.folder / "kept.bib").rename(study.bib)
     written = study.run("references", "study")
-    expect("references are written", written, "0 changes of content", "2 references written")
+    expect("references are written", written, "0 changes of content", "3 references written")
     text = study.bib.read_text()
     assert "@article{keles2021," in text and "@book{king2009," in text
-    assert "abstract" not in text and "/home/someone" not in text
+    assert "abstract" not in text and "/home/someone" not in text and "PMID" not in text
+    assert "howpublished = {OSF Registries}" in text
     expect("an uncommitted file", study.run(), "1 uncommitted", "same as references.bib")
     study.git("commit", "-qam", "references from Zotero")
     expect("a commit that is not pushed", study.run(), "1 commits not pushed")
@@ -191,7 +196,7 @@ def test_references(study):
     expect("a duplicate in Zotero", study.run(), "more than once: A Cautionary Note")
     written = study.run("references", "study")
     expect("a duplicate is not written", written, "Not written", "A Cautionary Note")
-    state["entries"] = [ZOTERO_ENTRIES[0].replace("2021}", "2022}"), ZOTERO_ENTRIES[1]]
+    state["entries"] = [ZOTERO_ENTRIES[0].replace("2021}", "2022}"), *ZOTERO_ENTRIES[1:]]
     written = study.run("references", "study")
     expect("a changed year is shown", written, "keles2021, year: 2021 -> 2022")
     study.git("checkout", "-q", "references.bib")

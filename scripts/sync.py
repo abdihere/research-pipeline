@@ -194,8 +194,21 @@ def identity(fields):
     return plain(fields.get("doi", "").strip('{}"')) or plain(fields.get("title", ""))
 
 
+def public_fields(fields):
+    """Return the fields for references.bib, without abstracts, notes and file paths.
+
+    Zotero has no field for howpublished. It keeps the value as a line "Published: ..." in the
+    Extra box, which arrives here as a note.
+    """
+    kept = {name: value for name, value in fields.items() if name not in LEFT_OUT}
+    published = re.search(r"Published: ([^\n{}]+)", fields.get("note", ""))
+    if published:
+        kept["howpublished"] = "{" + published.group(1).strip() + "}"
+    return kept
+
+
 def zotero_entries(collection_name):
-    """Return the entries of a Zotero collection, without abstracts, notes and file paths."""
+    """Return the entries of a Zotero collection."""
     if not KEY_FILE.exists():
         raise LookupError("no Zotero key yet; run: python3 " + str(HERE / "sync.py") + " setup")
     user, key = KEY_FILE.read_text().split()
@@ -215,7 +228,7 @@ def zotero_entries(collection_name):
         if item["data"]["itemType"] in ("note", "attachment") or not item.get("bibtex", "").strip():
             continue
         kind, name, fields = split_entry(item["bibtex"])
-        entries.append((kind, name, {k: v for k, v in fields.items() if k not in LEFT_OUT}))
+        entries.append((kind, name, public_fields(fields)))
     return entries
 
 
