@@ -166,7 +166,11 @@ def test_key(study):
 def test_references(study):
     """references.bib is written from Zotero, keeps its keys and never loses an entry."""
     expect("details differ at first", study.run(), "differs from Zotero in some details")
-    expect("references are written", study.run("references", "study"), "2 references written")
+    study.bib.rename(study.folder / "kept.bib")
+    expect("no file yet", study.run(), "no references.bib yet; Zotero has 2 works")
+    (study.folder / "kept.bib").rename(study.bib)
+    written = study.run("references", "study")
+    expect("references are written", written, "0 changes of content", "2 references written")
     text = study.bib.read_text()
     assert "@article{keles2021," in text and "@book{king2009," in text
     assert "abstract" not in text and "/home/someone" not in text
@@ -184,8 +188,13 @@ def test_references(study):
     assert "@article{muller2026," in study.bib.read_text()
     study.git("checkout", "-q", "references.bib")
     state["entries"] = [*ZOTERO_ENTRIES, ZOTERO_ENTRIES[0]]
-    expect("a duplicate in Zotero", study.run(), "1 duplicates")
-    expect("a duplicate is not written", study.run("references", "study"), "has duplicates")
+    expect("a duplicate in Zotero", study.run(), "more than once: A Cautionary Note")
+    written = study.run("references", "study")
+    expect("a duplicate is not written", written, "Not written", "A Cautionary Note")
+    state["entries"] = [ZOTERO_ENTRIES[0].replace("2021}", "2022}"), ZOTERO_ENTRIES[1]]
+    written = study.run("references", "study")
+    expect("a changed year is shown", written, "keles2021, year: 2021 -> 2022")
+    study.git("checkout", "-q", "references.bib")
     state["entries"] = ZOTERO_ENTRIES[1:]
     expect("a reference missing in Zotero", study.run(), "1 missing: keles2021")
     expect("nothing is lost", study.run("references", "study"), "Not written", "keles2021")

@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -25,7 +26,18 @@ CONFIG = HERE / "sync.json"
 KEY_FILE = HERE / "zotero-key"
 ZOTERO = os.environ.get("SYNC_ZOTERO", "https://api.zotero.org")
 OSF = os.environ.get("SYNC_OSF", "https://api.osf.io/v2")
-PRIVATE_FIELDS = {"abstract", "keywords", "file", "note", "annote", "urldate", "language"}
+LEFT_OUT = {
+    "abstract",
+    "annote",
+    "copyright",
+    "file",
+    "keywords",
+    "langid",
+    "language",
+    "note",
+    "shorttitle",
+    "urldate",
+}
 
 
 # ---------------------------------------------------------------- helpers
@@ -132,9 +144,22 @@ def check_tags(folder, tags):
 
 
 def plain(text):
-    """Return a title or DOI in a form that can be compared."""
-    text = re.sub(r"<[^>]+>|^https?://(dx\.)?doi\.org/", "", text.strip().lower())
+    """Return a title, name or DOI without case, accents and markup, so that it can be compared."""
+    text = unicodedata.normalize("NFKD", text.strip().lower())
+    text = re.sub(r"<[^>]+>|^\W*https?://(dx\.)?doi\.org/", "", text)
+    text = re.sub(r"\\(textit|emph|textbf|textsuperscript|textsubscript)\b|\\[^a-z]", "", text)
     return re.sub(r"[^a-z0-9./]", "", text)
+
+
+def readable(value, length=60):
+    """Return a BibTeX value without braces, cut to a length that fits on a line."""
+    return re.sub(r"[{}]", "", value).strip()[:length]
+
+
+def some(texts, limit=5):
+    """Return the first texts of a list, and how many more there are."""
+    more = f"; and {len(texts) - limit} more" if len(texts) > limit else ""
+    return "; ".join(texts[:limit]) + more
 
 
 def split_entry(entry):
@@ -190,7 +215,7 @@ def zotero_entries(collection_name):
         if item["data"]["itemType"] in ("note", "attachment") or not item.get("bibtex", "").strip():
             continue
         kind, name, fields = split_entry(item["bibtex"])
-        entries.append((kind, name, {k: v for k, v in fields.items() if k not in PRIVATE_FIELDS}))
+        entries.append((kind, name, {k: v for k, v in fields.items() if k not in LEFT_OUT}))
     return entries
 
 
@@ -228,6 +253,28 @@ def bib_text(collection_name, entries, existing):
     return head + "\n".join(block for _, block in sorted(blocks))
 
 
+def duplicates(entries):
+    """Return the titles of works that are in the collection more than once."""
+    seen = [identity(fields) for _, _, fields in entries]
+    repeated = {i for i in seen if seen.count(i) > 1}
+    titles = {identity(fields): fields.get("title", "") for _, _, fields in entries}
+    return [readable(titles[i]) for i in sorted(repeated)]
+
+
+def content_changes(existing, entries):
+    """Return the fields of known works whose content, not only its format, would change."""
+    new = {identity(fields): fields for _, _, fields in entries}
+    changes = []
+    for _, key, fields in existing:
+        after = new.get(identity(fields), {})
+        for name, value in fields.items():
+            if plain(value) != plain(after.get(name, "")):
+                changes.append(
+                    f"{key}, {name}: {readable(value)} -> {readable(after.get(name, '-'))}"
+                )
+    return changes
+
+
 def check_references(name, folder, collection_name):
     """Compare references.bib with the Zotero collection."""
     path = folder / "references.bib"
@@ -237,47 +284,32 @@ def check_references(name, folder, collection_name):
     except (LookupError, urllib.error.URLError) as problem:
         return [report(False, "Zotero", str(problem))]
     write = f"python3 {HERE / 'sync.py'} references {name}"
+    place = f"the collection “{collection_name}”"
     in_zotero = {identity(fields): fields.get("title", "") for _, _, fields in entries}
     in_file = {identity(fields): key for _, key, fields in existing}
-    found = []
     only_file = [in_file[i] for i in in_file if i not in in_zotero]
-    only_zotero = [in_zotero[i].strip("{}")[:50] for i in in_zotero if i not in in_file]
-    if len(in_zotero) < len(entries):
-        found.append(
-            report(
-                False,
-                "Zotero",
-                f"{len(entries) - len(in_zotero)} duplicates",
-                f"merge them in the collection “{collection_name}”",
-            )
-        )
+    only_zotero = [readable(in_zotero[i]) for i in in_zotero if i not in in_file]
+    found = []
+    if duplicates(entries):
+        text = "more than once: " + some(duplicates(entries))
+        found.append(report(False, "Zotero", text, f"merge them in {place}"))
     if only_file:
-        found.append(
-            report(
-                False,
-                "Zotero",
-                f"{len(only_file)} missing: " + ", ".join(only_file),
-                f"add them to the collection “{collection_name}”",
-            )
-        )
-    if only_zotero:
-        found.append(
-            report(
-                False,
-                "GitHub",
-                f"references.bib lacks {len(only_zotero)}: " + "; ".join(only_zotero),
-                write,
-            )
-        )
+        text = f"{len(only_file)} missing: " + some(only_file)
+        found.append(report(False, "Zotero", text, f"add them to {place}"))
+    if not existing:
+        text = f"no references.bib yet; Zotero has {len(in_zotero)} works"
+        found.append(report(False, "GitHub", text, write))
+    elif only_zotero:
+        text = f"references.bib lacks {len(only_zotero)}: " + some(only_zotero)
+        found.append(report(False, "GitHub", text, write))
     if not found and path.read_text() != bib_text(collection_name, entries, existing):
-        found.append(
-            report(False, "GitHub", "references.bib differs from Zotero in some details", write)
-        )
+        text = "references.bib differs from Zotero in some details"
+        found.append(report(False, "GitHub", text, write))
     return found or [report(True, "Zotero", f"{len(entries)} references, same as references.bib")]
 
 
 def write_references(name, folder, collection_name):
-    """Write references.bib from Zotero, unless that would lose an entry."""
+    """Write references.bib from Zotero, unless that would lose or repeat an entry."""
     path = folder / "references.bib"
     existing = read_bib(path)
     entries = zotero_entries(collection_name)
@@ -288,10 +320,11 @@ def write_references(name, folder, collection_name):
             f"Not written. These entries are not in Zotero: {', '.join(lost)}.\n"
             f"Add them to the collection “{collection_name}”, or delete them from {path}."
         )
-    if len(kept) < len(entries):
-        sys.exit(
-            f"Not written. The collection “{collection_name}” has duplicates; merge them first."
-        )
+    if duplicates(entries):
+        sys.exit("Not written. Merge these duplicates in Zotero: " + "; ".join(duplicates(entries)))
+    changes = content_changes(existing, entries)
+    print(f"{len(changes)} changes of content in entries that were already there")
+    print("\n".join(f"  {change}" for change in changes))
     path.write_text(bib_text(collection_name, entries, existing))
     print(f"{len(entries)} references written to {path}. Next:")
     print(f"cd {folder} && git diff --stat && git add references.bib")
