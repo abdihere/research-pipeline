@@ -6,7 +6,7 @@ Each kind of information has one home. The other places hold a copy or a link, a
 | --- | --- | --- |
 | Working copy | edits, runs, licensed data, `presentation/` | pull before work, push after |
 | GitHub | code, results, study pages | the public version of the working copy |
-| Zotero | references, one collection per study | `sync.py references NAME` writes `references.bib`, which is then committed |
+| Zotero | references, one collection per study, named like its repository | `sync.py references NAME` writes `references.bib`, which is then committed |
 | OSF | the registration | frozen; it cites the tag and commit, and changes only by a registered update |
 | Handoff | state, decisions, next steps | one private page per study that names the latest commit; the copy in an assistant's project is replaced together with it |
 

@@ -4,7 +4,7 @@
       "title": "Example study",
       "folder": "~/Papers/example-study",
       "tags": {"prereg-freeze": "0123abc"},
-      "zotero": "Example study",
+      "zotero": "example-study",
       "osf": "abcde",
       "osf_text": ["a phrase that only the last update contains"],
       "handoff": "~/Papers/Tools/HANDOFF-example.md"
