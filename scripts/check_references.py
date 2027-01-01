@@ -65,7 +65,8 @@ def entries(path):
             y = re.search(r"\byear\s*=\s*[{\"]?(\d{4})", block)
             names = re.split(r"\s+and\s+", a[1].strip()) if a else []
             count = None if not names or names[-1].strip().lower() == "others" else len(names)
-            yield key[1], block, y and y[1], count, clean_doi(block)
+            own = re.search(r"\bdoi\s*=\s*[{\"](.*?)[}\"]\s*,?\s*\n", block, re.I)
+            yield key[1], block, y and y[1], count, clean_doi(own[1] if own else block)
         return
     for line in text.splitlines():
         m = APA.match(line)
@@ -126,8 +127,20 @@ def compare(text, year, count, rec):
     people = [
         a.get("family") or a.get("literal") or a.get("name") or "" for a in rec.get("author", [])
     ]
-    missing = [p for p in (people if count else people[:1]) if norm(p) not in body]
-    if missing or (count and people and count != len(people) and count < 19):
+    persons = [a for a in rec.get("author", []) if a.get("given")]
+    group_first = bool(people) and not rec["author"][0].get("given")
+    if count == 1 and group_first:  # cited by the name of the group alone
+        people = persons = people[:1]
+    missing = []
+    for name in people if count else people[:1]:
+        if norm(re.sub(r"^The ", "", name)) in body:
+            continue
+        if norm(name.split()[-1] if name.split() else name) in body:
+            out.append(("WARN", f"surname in the record: {name}"))
+        else:
+            missing.append(name)
+    counts = (len(people), len(persons))  # a page reference is counted without its groups
+    if missing or (count and people and count not in counts and count < 19):
         out.append(("FAIL", f"authors in the record ({len(people)}): {', '.join(people)}"))
     if count:  # a full reference, not a one-line list entry
         for k in ("volume", "issue", "page"):
@@ -186,6 +199,14 @@ def main(args, get=fetch, pause=0.2):
     return tally["FAIL"]
 
 
+def entries_of(folder, text):
+    """Return the entries of a BibTeX text (for the self-test)."""
+    path = os.path.join(folder, "one.bib")
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(text)
+    return list(entries(path))
+
+
 def self_test():
     """Check the comparison on made-up references and records."""
     import tempfile
@@ -235,6 +256,22 @@ def self_test():
             )
             == 0
         )
+        group = {
+            **rec,
+            "author": [
+                {"family": "Müller", "given": "A."},
+                {"name": "The Test Laboratory"},
+                {"family": "Ann O'Toole", "given": "B."},
+            ],
+        }
+        with_group = apa.replace(", & O'Toole", ", Test Laboratory, & O'Toole")
+        assert run("r.md", with_group, group) == 0, "a group among the authors is accepted"
+        assert run("r.md", apa, group) == 1, "a missing group must fail"
+        lab = {**rec, "author": [{"name": "Test Laboratory"}, *group["author"][::2]]}
+        alone = bib.replace("M{\\\"u}ller, A. and O'Toole, B.", "{Test Laboratory}")
+        assert "{Test Laboratory}" in alone and run("r.bib", alone, lab) == 0
+        linked = bib.replace("  doi =", "  url = {https://x.org/10.1000/other/abstract},\n  doi =")
+        assert [entry[4] for entry in entries_of(d, linked)] == ["10.1000/a(1)b"]
         assert (
             run("r.md", "Text citing Müller et al. (2020) and 10.1000/ab in a sentence.\n", None)
             == 0
