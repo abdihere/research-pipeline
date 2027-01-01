@@ -4,6 +4,7 @@
 python3 test_sync.py        every line starts with "pass"; needs no network
 """
 
+import gzip
 import http.server
 import json
 import os
@@ -77,19 +78,23 @@ class StandIn(http.server.BaseHTTPRequestHandler):
                 time.sleep(3)
                 return None
             items = [{"data": {"itemType": "book"}, "bibtex": entry} for entry in state["entries"]]
-            return self.reply(200, items + [{"data": {"itemType": "note"}}])
+            items += [{"data": {"itemType": "note"}}] * 7
+            asked = urllib.parse.parse_qs(address.query)
+            start = int(asked["start"][0])
+            return self.reply(200, items[start : start + int(asked["limit"][0])])
         if address.path == "/registrations/abcde/":
-            attributes = {"withdrawn": state["withdrawn"], "text": state["phrase"]}
+            attributes = {"withdrawn": state["withdrawn"]}
             return self.reply(200, {"data": {"attributes": attributes}})
         if address.path == "/registrations/abcde/schema_responses/":
-            return self.reply(200, {"data": []})
+            return self.reply(200, {"data": [{"revision_justification": state["phrase"]}]})
         return self.reply(404, {})
 
     def reply(self, code, content):
         """Send a status code and content as JSON."""
         self.send_response(code)
+        self.send_header("Content-Encoding", "gzip")
         self.end_headers()
-        self.wfile.write(json.dumps(content).encode())
+        self.wfile.write(gzip.compress(json.dumps(content).encode()))
 
 
 class Study:

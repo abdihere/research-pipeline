@@ -6,7 +6,7 @@
       "tags": {"prereg-freeze": "0123abc"},
       "zotero": "example-study",
       "osf": "abcde",
-      "osf_text": ["a phrase that only the last update contains"],
+      "osf_text": ["a phrase from the reason of the last update"],
       "handoff": "~/Papers/Tools/HANDOFF-example.md"
     },
     "tool": {

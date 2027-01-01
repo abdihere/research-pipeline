@@ -37,7 +37,7 @@ python3 ~/Papers/Tools/sync/sync.py setup
 
 - **References** are never edited in `references.bib`. A new work goes into the Zotero collection first. Entries are matched by DOI, or by title when there is no DOI, so their keys stay the same.
 - **The handoff** contains the line ``State of GitHub `main`: COMMIT (DATE)``, which the check reads.
-- **An update of a registration** gets a phrase in `osf_text` that only the new version contains. The check then shows whether the update is public.
+- **An update of a registration** gets a phrase from its stated reason in `osf_text`, one that no earlier update contains. The check then shows whether the update is public.
 - **Tags** that a registration or release cites are listed in `sync.json` with their commits.
 
 After a change to `sync.py`, run `python3 scripts/test_sync.py`.

@@ -11,6 +11,7 @@ The projects are listed in sync.json, beside this file. No command commits or pu
 """
 
 import getpass
+import gzip
 import http.client
 import json
 import os
@@ -30,6 +31,7 @@ ZOTERO = os.environ.get("SYNC_ZOTERO", "https://api.zotero.org")
 OSF = os.environ.get("SYNC_OSF", "https://api.osf.io/v2")
 TIMEOUT = float(os.environ.get("SYNC_TIMEOUT", "60"))  # seconds without an answer
 ATTEMPTS = 3
+PAGE = 5  # results per request; some networks cut off replies of more than about 8 KB
 LEFT_OUT = {
     "abstract",
     "annote",
@@ -61,13 +63,17 @@ def get_json(url, key=None):
     The Zotero key travels in a header, never in the address.
     """
     headers = {"User-Agent": "research-sync", "Zotero-API-Version": "3"}
+    headers["Accept-Encoding"] = "gzip"
     if key:
         headers["Zotero-API-Key"] = key
     request = urllib.request.Request(url, headers=headers)
     for _ in range(ATTEMPTS):
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as reply:
-                return json.load(reply)
+                content = reply.read()
+                if reply.headers.get("Content-Encoding") == "gzip":
+                    content = gzip.decompress(content)
+                return json.loads(content)
         except urllib.error.HTTPError:
             raise
         except (OSError, http.client.HTTPException):
@@ -249,12 +255,12 @@ def zotero_entries(collection_name):
 
 
 def get_all(address, key):
-    """Return all results of a Zotero request, which sends at most 100 at a time."""
+    """Return all results of a Zotero request, asked for in small pages."""
     results = []
     while True:
-        page = get_json(f"{address}limit=100&start={len(results)}", key)
+        page = get_json(f"{address}limit={PAGE}&start={len(results)}", key)
         results += page
-        if len(page) < 100:
+        if len(page) < PAGE:
             return results
 
 
@@ -364,12 +370,15 @@ def write_references(name, folder, collection_name):
 
 
 def check_osf(guid, expected_texts):
-    """Check that the registration is public, not withdrawn, and shows the expected text."""
+    """Check that the registration is public, not withdrawn, and that an update gives the expected reason."""
     if not guid:
         return [report(True, "OSF", "not registered yet")]
     try:
-        registration = get_json(f"{OSF}/registrations/{guid}/")
-        updates = get_json(f"{OSF}/registrations/{guid}/schema_responses/")
+        address = f"{OSF}/registrations/{guid}/"
+        registration = get_json(address + "?fields[registrations]=withdrawn,pending_withdrawal")
+        updates = get_json(
+            address + "schema_responses/?fields[schema-responses]=revision_justification"
+        )
     except urllib.error.HTTPError as problem:
         return [report(False, "OSF", f"osf.io/{guid} answers {problem.code}")]
     except LookupError as problem:
@@ -377,7 +386,7 @@ def check_osf(guid, expected_texts):
     state = registration["data"]["attributes"]
     if state.get("withdrawn") or state.get("pending_withdrawal"):
         return [report(False, "OSF", f"osf.io/{guid} is withdrawn or about to be")]
-    shown = json.dumps([registration, updates], ensure_ascii=False)
+    shown = json.dumps(updates, ensure_ascii=False)
     missing = [text for text in expected_texts if text not in shown]
     if missing:
         return [report(False, "OSF", "the last update is not public yet: " + "; ".join(missing))]
